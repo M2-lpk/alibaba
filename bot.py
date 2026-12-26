@@ -8,7 +8,10 @@ log = logging.getLogger("bot")
 # ---------------- تنظیمات (همه داخل کد) ----------------
 BOT_TOKEN = "9225525328:AAHbEm1HHJDDgSdl8mj_r6Nejw0co8-ysDc"
 CHAT_ID = 158893761
-ORIGIN = "91360000"        # خلخال
+ORIGINS = {                # مبداها: کد شهر -> اسم
+    "91360000": "خلخال",
+    "91310000": "اردبیل",
+}
 DESTINATION = "11320000"   # تهران
 INTERVAL = 900             # ثانیه (۱۵ دقیقه)
 STATE_FILE = "state.json"
@@ -143,8 +146,8 @@ def walk(o):
             yield from walk(v)
 
 
-def fetch(iso):
-    r = requests.get(API.format(o=ORIGIN, d=DESTINATION, date=iso), headers=HEADERS, timeout=30)
+def fetch(origin, iso):
+    r = requests.get(API.format(o=origin, d=DESTINATION, date=iso), headers=HEADERS, timeout=30)
     r.raise_for_status()
     return r.json()
 
@@ -176,29 +179,31 @@ def run_checks(manual=False):
             tg("تاریخی ثبت نشده. با /add یک تاریخ اضافه کن.")
         return
     for iso in list(S["dates"]):
-        try:
-            data = fetch(iso)
-            if S["err"]:
-                S["err"] = False
-                tg("✅ اتصال به علی‌بابا دوباره برقرار شد.")
-            ok, status, next_date, seats = analyze(data)
-            log.info("%s status=%s seats=%d", iso, status, len(seats))
-            if manual:
-                extra = f" | اولین تاریخ بلیط‌دار: {next_date}" if next_date else ""
-                tg(f"{show(iso)}: {'✅ موجود' if ok else '❌ ناموجود'} ({status}){extra}")
-            if ok and not S["notified"].get(iso):
-                lines = [f"🚌 بلیط خلخال → تهران، {show(iso)} موجوده!"]
-                lines += [f"- {n} صندلی، قیمت: {p}" for n, p in seats[:5]]
-                lines.append("https://www.alibaba.ir/bus/91360000-THR?departing=" +
-                             "{}-{:02}-{:02}".format(*g2j(*map(int, iso.split("-")))))
-                tg("\n".join(lines))
-            S["notified"][iso] = ok
-        except Exception as e:
-            log.exception("check failed")
-            if manual or not S["err"]:
-                tg(f"⚠️ خطا در اتصال به علی‌بابا: {e}")
-            S["err"] = True
-            break  # بقیه تاریخ‌ها هم احتمالا همین خطا رو می‌دن
+        for origin, city in ORIGINS.items():
+            key = f"{origin}:{iso}"
+            try:
+                data = fetch(origin, iso)
+                if S["err"]:
+                    S["err"] = False
+                    tg("✅ اتصال به علی‌بابا دوباره برقرار شد.")
+                ok, status, next_date, seats = analyze(data)
+                log.info("%s %s status=%s seats=%d", city, iso, status, len(seats))
+                if manual:
+                    extra = f" | اولین تاریخ بلیط‌دار: {next_date}" if next_date else ""
+                    tg(f"{city} → تهران، {show(iso)}: {'✅ موجود' if ok else '❌ ناموجود'} ({status}){extra}")
+                if ok and not S["notified"].get(key):
+                    lines = [f"🚌 بلیط {city} → تهران، {show(iso)} موجوده!"]
+                    lines += [f"- {n} صندلی، قیمت: {p}" for n, p in seats[:5]]
+                    lines.append(f"https://www.alibaba.ir/bus/{origin}-THR?departing=" +
+                                 "{}-{:02}-{:02}".format(*g2j(*map(int, iso.split("-")))))
+                    tg("\n".join(lines))
+                S["notified"][key] = ok
+            except Exception as e:
+                log.exception("check failed")
+                if manual or not S["err"]:
+                    tg(f"⚠️ خطا در اتصال به علی‌بابا: {e}")
+                S["err"] = True
+                return  # بقیه درخواست‌ها هم احتمالا همین خطا رو می‌دن
 
 
 # ---------------- دستورها ----------------
@@ -237,7 +242,8 @@ def handle(text):
                 iso = parse_date(a).isoformat()
                 if iso in S["dates"]:
                     S["dates"].remove(iso)
-                    S["notified"].pop(iso, None)
+                    for origin in ORIGINS:
+                        S["notified"].pop(f"{origin}:{iso}", None)
                     done.append(show(iso))
             except ValueError:
                 pass
